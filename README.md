@@ -9,9 +9,9 @@ Requires Git, Python 3, a plugin-capable Codex CLI and an authenticated Antigrav
     codex plugin marketplace add Liam-McLaughlin-GH/antigravity-plugin-codex
     codex plugin add agy@agy-codex
 
-Open a new Codex chat and ask:
+From a persistent checkout, run `./scripts/link-skill` to register the short name. Open a new Codex chat and ask:
 
-> Use $agy:agy-pr-review on this PR. Verify each finding against the current head and tell me which ones need a fix.
+> Use $agy-pr-review on this PR. Verify each finding against the current head and tell me which ones need a fix.
 
 Receipts under `~/.local/state/agy-codex/` contain the reviewed diff and model responses. The skill can resume an interrupted job from its receipt directory. A review covers committed text changes. Codex inspects surrounding code, binary changes and caller behavior separately.
 
