@@ -99,7 +99,7 @@ def state_root(state_dir=None):
     else:
         root = Path.home() / ".local/state/agy-codex"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return root
+    return root.resolve()
 
 
 def resolve_repo(repo=None):
@@ -117,7 +117,7 @@ def resolve_head_ref(head, cwd=None):
             ["git", "symbolic-ref", "-q", "HEAD"],
             cwd=cwd, capture_output=True, text=True,
         )
-        return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else "HEAD"
+        return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
     proc = subprocess.run(
         ["git", "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", head],
         cwd=cwd, capture_output=True, text=True,
@@ -153,7 +153,7 @@ def checkout_disposable(repo, head, dest):
 def capture_patch(cwd, base_head):
     git("add", "-A", cwd=cwd)
     patch = git(
-        "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
+        "diff", "--src-prefix=a/", "--dst-prefix=b/", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
         base_head, "--", cwd=cwd,
     )
     raw_status = git(
@@ -406,7 +406,10 @@ def run_fix_neon(job, info, model, resolved_name):
                     receipt["error"] = "Neon produced an empty patch"
                 else:
                     save_bytes(job / "patch.diff", captured["patch"])
-                    test_results, tests_exit_state = run_tests(neon_cwd, info.get("test_commands", []))
+                    verification = Path(neon_dir) / "verify"
+                    checkout_disposable(info["repo"], info["head"], verification)
+                    git("apply", str((job / "patch.diff").resolve()), cwd=verification)
+                    test_results, tests_exit_state = run_tests(verification, info.get("test_commands", []))
                     manifest = {
                         "head": info["head"],
                         "sha256": captured["sha256"],
@@ -583,7 +586,7 @@ def run_fix(job, info):
 
 
 def run(job):
-    job = Path(job)
+    job = Path(job).resolve()
     print(job, flush=True)
     with (job / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -597,7 +600,7 @@ def run(job):
 
 
 def apply_patch(job, target, repo=None, ref=None, allow_stale=False):
-    job = Path(job)
+    job = Path(job).resolve()
     info = json.loads((job / "input.json").read_text())
     if info.get("action") != "fix":
         raise ValueError("Job is not a fix job")
