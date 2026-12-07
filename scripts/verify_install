@@ -254,6 +254,8 @@ def verify(repo, *, old_rev=None, current_rev=None, codex_bin="codex"):
     if not resolved_codex:
         fail(f"Codex CLI not found on PATH: {codex_bin}")
 
+    resolved_codex = str(Path(resolved_codex).resolve())
+
     with tempfile.TemporaryDirectory(prefix="agy-verify-install-") as tmp_str:
         tmp = Path(tmp_str).resolve()
         codex_home = tmp / "codex-home"

@@ -294,6 +294,16 @@ def read_log(log_file):
 
 
 class BackgroundJobsTests(unittest.TestCase):
+    def test_status_during_launch_handshake(self):
+        from unittest.mock import patch
+
+        def observe(job_id, attempt_id, root):
+            status = jobs_mod.get_status(job_id, state_dir=root)
+            self.assertEqual(status["status"], "starting")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(jobs_mod, "_spawn_worker", observe):
+            jobs_mod._create_and_start("review", {"repo": tmp, "head": "example"}, state_dir=tmp)
+
     def test_two_simultaneous_heads_cross_process_cancel_and_collect(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

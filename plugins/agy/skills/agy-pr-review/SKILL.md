@@ -1,6 +1,6 @@
 ---
 name: agy-pr-review
-description: Delegate paired PR diff review and scoped PR fixes to Gemini Neon and Carbon through Antigravity, then verify findings and patches in Codex.
+description: Use Gemini Neon and Carbon to review diffs, fix tickets, diagnose CI failures, investigate support evidence and plan QA. Start and recover background jobs from Codex.
 ---
 
 Resolve the PR's repository, base SHA and head SHA using the provider. Fetch the commits if needed. From the checkout, run the script relative to this installed skill's directory:

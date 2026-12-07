@@ -47,3 +47,12 @@ class ReviewTests(unittest.TestCase):
                 (job / "change.diff").write_text("changed")
                 with self.assertRaisesRegex(ValueError, "diff changed"):
                     runner.run(job)
+
+    def test_missing_cli_and_failed_authentication(self):
+        with patch.dict(runner.os.environ, {"SHELL": "/bin/sh", "PATH": ""}):
+            with self.assertRaises(FileNotFoundError):
+                runner.models()
+        denied = subprocess.CompletedProcess(["agy", "models"], 1, "", "authentication failed")
+        with patch.object(runner, "launch", return_value=denied):
+            with self.assertRaisesRegex(ValueError, "authentication failed"):
+                runner.models()

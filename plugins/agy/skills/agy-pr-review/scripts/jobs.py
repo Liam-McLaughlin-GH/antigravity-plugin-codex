@@ -527,8 +527,10 @@ def _create_and_start(action, info, diff_bytes=None, state_dir=None):
         "process": None,
         "history": [],
     }
-    save_json_private(job_dir / "job.json", meta)
-    _spawn_worker(job_id, attempt_id, root)
+    with (job_dir / "launch.lock").open("a") as launch:
+        fcntl.flock(launch, fcntl.LOCK_EX)
+        save_json_private(job_dir / "job.json", meta)
+        _spawn_worker(job_id, attempt_id, root)
     return build_status_payload(job_dir, load_job_meta(job_dir))
 
 
@@ -550,6 +552,13 @@ def reconcile_job(job_id, state_dir=None, current_boot_id=None):
     job = load_job_meta(job_dir)
     if job.get("status") not in ACTIVE_STATUSES:
         return job
+
+    if job.get("status") == "starting":
+        with (job_dir / "launch.lock").open("a") as launch:
+            try:
+                fcntl.flock(launch, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return job
 
     lock_fd = _open_lock(job_dir)
     try:
@@ -714,50 +723,52 @@ def resume_job(job_id, state_dir=None, current_boot_id=None):
     if job.get("status") == "succeeded" and is_job_complete(job_dir, info):
         return {**build_status_payload(job_dir, job), "resumed": False}
 
-    lock_fd = _open_lock(job_dir)
-    try:
+    with (job_dir / "launch.lock").open("a") as launch:
+        fcntl.flock(launch, fcntl.LOCK_EX)
+        lock_fd = _open_lock(job_dir)
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError(f"Job {job_id} is currently running") from exc
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(f"Job {job_id} is currently running") from exc
 
-        job = load_job_meta(job_dir)
-        if job.get("status") in ACTIVE_STATUSES:
-            raise ValueError(f"Job {job_id} is currently {job.get('status')}")
+            job = load_job_meta(job_dir)
+            if job.get("status") in ACTIVE_STATUSES:
+                raise ValueError(f"Job {job_id} is currently {job.get('status')}")
 
-        (job_dir / "cancel.requested").unlink(missing_ok=True)
-        history = list(job.get("history") or [])
-        history.append({
-            "attempt": job.get("attempts"),
-            "attempt_id": job.get("attempt_id"),
-            "status": job.get("status"),
-            "exit_code": job.get("exit_code"),
-            "finished_at": job.get("finished_at"),
-            "interrupted_reason": job.get("interrupted_reason"),
-        })
-        now = utc_now()
-        attempt_id = secrets.token_hex(6)
-        job["attempts"] = int(job.get("attempts") or 0) + 1
-        job["attempt_id"] = attempt_id
-        job["status"] = "starting"
-        job["updated_at"] = now
-        job["started_at"] = None
-        job["finished_at"] = None
-        job["cancelled_at"] = None
-        job["exit_code"] = None
-        job["error"] = None
-        job["interrupted_reason"] = None
-        job["process"] = None
-        job["history"] = history
-        save_json_private(job_dir / "job.json", job)
-    finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(lock_fd)
+            (job_dir / "cancel.requested").unlink(missing_ok=True)
+            history = list(job.get("history") or [])
+            history.append({
+                "attempt": job.get("attempts"),
+                "attempt_id": job.get("attempt_id"),
+                "status": job.get("status"),
+                "exit_code": job.get("exit_code"),
+                "finished_at": job.get("finished_at"),
+                "interrupted_reason": job.get("interrupted_reason"),
+            })
+            now = utc_now()
+            attempt_id = secrets.token_hex(6)
+            job["attempts"] = int(job.get("attempts") or 0) + 1
+            job["attempt_id"] = attempt_id
+            job["status"] = "starting"
+            job["updated_at"] = now
+            job["started_at"] = None
+            job["finished_at"] = None
+            job["cancelled_at"] = None
+            job["exit_code"] = None
+            job["error"] = None
+            job["interrupted_reason"] = None
+            job["process"] = None
+            job["history"] = history
+            save_json_private(job_dir / "job.json", job)
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
 
-    _spawn_worker(job_id, attempt_id, root)
+        _spawn_worker(job_id, attempt_id, root)
     return {**build_status_payload(job_dir, load_job_meta(job_dir)), "resumed": True}
 
 
