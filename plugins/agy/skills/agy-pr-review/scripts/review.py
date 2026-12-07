@@ -293,8 +293,11 @@ def prepare_fix(repo, head, task, criteria="", base=None, test_commands=None, st
 def check_head(job, repo=None, ref=None):
     info = json.loads((Path(job) / "input.json").read_text())
     target_repo = resolve_repo(repo) if repo is not None else Path(info["repo"])
-    target_ref = ref or info.get("head_ref") or "HEAD"
-    current_head = resolve_commit(target_ref, cwd=target_repo)
+    target_ref = ref or info.get("head_ref") or info["head"]
+    try:
+        current_head = resolve_commit(target_ref, cwd=target_repo)
+    except subprocess.CalledProcessError:
+        current_head = None
     recorded_head = info["head"]
     return {
         "repo": str(target_repo),
@@ -613,6 +616,8 @@ def apply_patch(job, target, repo=None, ref=None, allow_stale=False):
         raise ValueError("Carbon review does not match saved patch")
 
     target_path = resolve_repo(target)
+    if git("status", "--porcelain=v1", "-z", cwd=target_path):
+        raise ValueError("Apply requires a clean target checkout")
     head_status = check_head(job, repo=repo, ref=ref)
     target_head = resolve_commit("HEAD", cwd=target_path)
     if not allow_stale:

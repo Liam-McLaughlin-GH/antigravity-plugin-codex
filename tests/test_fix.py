@@ -383,6 +383,9 @@ class FixActionTests(unittest.TestCase):
             self.assertEqual(fresh["recorded_head"], head_sha)
             self.assertEqual(fresh["current_head"], head_sha)
 
+            with self.assertRaisesRegex(ValueError, "clean target"):
+                runner.apply_patch(fix_job, repo)
+
             # Target at a different commit is rejected even before source moves.
             base_sha = git(repo, "rev-parse", "main")
             wrong_target = make_clean_checkout(repo, base_sha, Path(tmp) / "wrong-target")
@@ -399,6 +402,10 @@ class FixActionTests(unittest.TestCase):
             self.assertTrue(stale["stale"])
             self.assertEqual(stale["recorded_head"], head_sha)
             self.assertEqual(stale["current_head"], moved_sha)
+
+            pinned = runner.prepare_fix(repo=repo, head=head_sha, task="Fix clamp", state_dir=state)
+            self.assertFalse(runner.check_head(pinned)["stale"])
+            self.assertTrue(runner.check_head(pinned, ref="refs/heads/deleted")["stale"])
 
             clean_at_old_head = make_clean_checkout(repo, head_sha, Path(tmp) / "clean-old")
             with self.assertRaises(runner.StaleHeadError):
