@@ -217,7 +217,7 @@ def run_tests(cwd, commands, timeout=300):
     return results, ("passed" if all_passed else "failed")
 
 
-def invoke_model(args, cwd, prompt, receipt, env=None, timeout=630):
+def invoke_model(args, cwd, prompt, receipt, env=None, timeout=1530):
     # A single NDJSON turn avoids command-line size limits and shell interpolation.
     message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     kwargs = {"cwd": cwd, "input": message, "timeout": timeout}
@@ -314,7 +314,7 @@ def review(job, family, model, diff, resolved_name=None, head=None):
               "lines. Specify uncertainties and missing context. Answer directly without tools.\n" + diff)
     args = ["--sandbox", "--mode", "plan", "--disable-slash-commands", "--model", model,
             "--effort", effort, "--input-format", "stream-json", "--output-format", "stream-json",
-            "--print-timeout", "10m"]
+            "--print-timeout", "25m"]
     receipt = {
         "requested": {"family": family, "effort": effort},
         "model": model,
@@ -466,7 +466,7 @@ def run_fix_carbon(job, info, model, resolved_name, patch_text, manifest):
     prompt = "\n\n".join(prompt_parts)
     args = ["--sandbox", "--mode", "plan", "--disable-slash-commands", "--model", model,
             "--effort", effort, "--input-format", "stream-json", "--output-format", "stream-json",
-            "--print-timeout", "10m"]
+            "--print-timeout", "25m"]
     receipt = {
         "requested": {"family": "carbon", "effort": effort},
         "model": model,
