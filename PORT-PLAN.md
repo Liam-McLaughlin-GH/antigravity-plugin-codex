@@ -27,7 +27,7 @@ For independent analysis, send both models the original inputs before sharing co
 
 Pass explicit model and effort values on each invocation. Resolve Neon and Carbon to two distinct IDs advertised by the authenticated CLI. If either is absent or ambiguous, expose the model list and require a verified mapping before marking the job ready. Never silently substitute a default model or lower effort. Store requested and resolved names, effort, input SHA or evidence identifier, exit state and artifact paths per run. Distinguish requested settings from any model or effort metadata actually returned.
 
-On the development Mac the CLI exposes both flags, but model discovery requested sign-in during planning. Confirm availability with authenticated discovery and four small smoke calls covering both models at both efforts. Fixture tests must cover missing models, identical IDs, unsupported effort, a failed second run, and retrying that run without repeating a successful write. A partial pair is an incomplete result.
+On the development Mac the authenticated zsh command advertised distinct Gemini 4 model IDs for each family and effort. Four live smoke calls succeeded using the existing shell configuration. Fixture tests must cover missing models, identical IDs, unsupported effort, a failed second run, and retrying that run without repeating a successful write. A partial pair is an incomplete result.
 
 ## Delivery order
 
