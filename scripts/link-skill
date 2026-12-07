@@ -1,5 +1,5 @@
 #!/bin/sh
-# Expose the checkout's skill under its short name in Codex.
+# Register a standalone copy so Codex discovers the unqualified skill name.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 skills=${CODEX_HOME:-"$HOME/.codex"}/skills
@@ -7,11 +7,21 @@ name=agy-pr-review
 source="$root/plugins/agy/skills/$name"
 target="$skills/$name"
 mkdir -p "$skills"
-if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then
-    exit 0
-fi
-if [ -e "$target" ] || [ -L "$target" ]; then
+if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/.agy-installed" ]; }; then
     echo "Skill path already exists: $target" >&2
     exit 1
 fi
-ln -s "$source" "$target"
+if [ "${1:-}" = --remove ]; then
+    if [ -f "$target/.agy-installed" ]; then rm -r "$target"; fi
+    exit 0
+fi
+[ "$#" = 0 ] || exit 2
+stage=$(mktemp -d "$skills/.agy-install.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -R "$source" "$stage/new"
+touch "$stage/new/.agy-installed"
+if [ -d "$target" ]; then mv "$target" "$stage/old"; fi
+if ! mv "$stage/new" "$target"; then
+    if [ -d "$stage/old" ]; then mv "$stage/old" "$target"; fi
+    exit 1
+fi
