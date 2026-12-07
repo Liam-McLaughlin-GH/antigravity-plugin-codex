@@ -1,18 +1,61 @@
 # Antigravity for Codex
 
-Ask Codex to review a PR with Gemini Neon (medium) and Carbon (high). Each model reads the same committed diff independently. Codex checks their findings against the source and tests.
+Use `$agy-pr-review` to review a change, fix a ticket, diagnose CI, investigate support evidence or plan QA. Codex verifies the model results and owns Git and provider writes.
 
 ## Install
 
-Requires Git, Python 3, a plugin-capable Codex CLI and an authenticated Antigravity CLI with both model variants. On zsh the runner invokes your interactive shell's agy command so existing project selection and authentication wrappers work. Run `agy models` in that shell to check access.
+From a checkout of the revision you want to use, run:
 
-    codex plugin marketplace add Liam-McLaughlin-GH/antigravity-plugin-codex
-    codex plugin add agy@agy-codex
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add agy@agy-codex
+./scripts/link-skill
+```
 
-From a persistent checkout, run `./scripts/link-skill` to register the short name. Open a new Codex chat and ask:
+Open a new Codex chat. The last command registers the short name. For an upgrade, switch the checkout to the desired revision, rerun `codex plugin add agy@agy-codex` and `./scripts/link-skill`, then open a fresh chat.
 
-> Use $agy-pr-review on this PR. Verify each finding against the current head and tell me which ones need a fix.
+Requires Git, Python 3, a plugin-capable Codex CLI and an authenticated Antigravity CLI. Run `agy models` in your shell to confirm Neon and Carbon are available. On zsh the runner uses the interactive shell so existing authentication wrappers work.
+### Examples
 
-Receipts under `~/.local/state/agy-codex/` contain the reviewed diff and model responses. The skill can resume an interrupted job from its receipt directory. A review covers committed text changes. Codex inspects surrounding code, binary changes and caller behavior separately.
+| Request to Codex | Result to inspect |
+| --- | --- |
+| `$agy-pr-review Review this PR at its current head.` | Two independent reviews of the committed diff. Codex checks each finding. |
+| `$agy-pr-review Fix remaining(2, 3) returning -1. Add a regression test.` | A complete patch with the changed function, new test, test output and Carbon’s assessment. |
+| `$agy-pr-review Diagnose this failing unit-test job against its base run.` | The first meaningful failure, the base comparison and a check that distinguishes a branch regression. |
+| `$agy-pr-review Investigate this expired-discount error using the attached evidence.` | Competing causes and the observation that would settle which one happened. |
+| `$agy-pr-review Build a QA matrix for the low-stock webhook.` | Separate checks for the browser, outgoing request, stored state and provider delivery. |
 
-Run the adapter tests with `python3 -m unittest discover -s tests`. See the [port plan](PORT-PLAN.md) for the implementation and QA workflows planned after review.
+## Terminal
+
+Set `SKILL_DIR` to the installed short skill. The fix action prints a private receipt directory. It contains the complete patch, changed paths, test commands, output, exit codes and model responses.
+
+```sh
+SKILL_DIR="${CODEX_HOME:-$HOME/.codex}/skills/agy-pr-review"
+python3 "$SKILL_DIR/scripts/review.py" fix --head HEAD \
+  --task 'Clamp remaining inventory at zero and add a regression test' \
+  --test-cmd 'python3 -m unittest discover -v'
+python3 "$SKILL_DIR/scripts/review.py" review --staged
+python3 "$SKILL_DIR/scripts/review.py" review --unstaged
+python3 "$SKILL_DIR/scripts/jobs.py" start review --base main --head HEAD
+python3 "$SKILL_DIR/scripts/jobs.py" list
+```
+
+Use `jobs.py status ID`, `result ID`, `cancel ID` or `resume ID` for a background job. For a foreground fix, use `review.py resume RECEIPT`. Before applying, fetch the PR head and compare it to the recorded SHA. Run `review.py apply RECEIPT --target CLEAN_CHECKOUT` to apply the reviewed patch. Test commands execute locally, so use commands and repositories you trust.
+
+## Verification
+
+```sh
+python3 -m unittest discover -s tests
+python3 scripts/verify_install --current-rev HEAD --old-rev 2618239
+scripts/verify_port --upstream /path/to/antigravity-plugin-cc
+```
+
+See [upstream parity](docs/parity.md) for command mappings and deferred features.
+
+## Remove
+
+```sh
+./scripts/link-skill --remove
+codex plugin remove agy@agy-codex
+codex plugin marketplace remove agy-codex
+```

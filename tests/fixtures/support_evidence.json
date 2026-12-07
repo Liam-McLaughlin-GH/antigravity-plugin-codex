@@ -1,0 +1,14 @@
+{
+  "ticket_id": "SUP-1042",
+  "symptom": "Checkout returns HTTP 500 when a discount code expires mid-session.",
+  "observed_evidence": [
+    "2026-04-10T14:22:01Z app-log: TypeError: unsupported operand type(s) for -: 'int' and 'NoneType' at pricing.py:48",
+    "Request req-8841 submitted promo_code=SPRING20 which expired at 2026-04-10T14:20:00Z"
+  ],
+  "source_context": "pricing.py:44-52 calls lookup_discount(code) which returns None for expired codes; apply_discount() subtracts the returned value without guarding against None.",
+  "alternatives": [
+    "Expired discount code causes lookup_discount() to return None and apply_discount() raises TypeError.",
+    "Redis cache eviction returned a null payload for an active discount code before expiry check."
+  ],
+  "environment": "staging"
+}

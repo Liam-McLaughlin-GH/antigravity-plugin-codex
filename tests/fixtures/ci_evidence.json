@@ -1,0 +1,17 @@
+{
+  "branch_sha": "a1b2c3d4e5f60000000000000000000000000002",
+  "base_sha": "a1b2c3d4e5f60000000000000000000000000001",
+  "branch_run": {
+    "job": "unit-tests",
+    "status": "failed",
+    "failure_log": "FAIL: test_negative_stock (tests.test_inventory.InventoryTests)\nAssertionError: -3 != 0"
+  },
+  "base_run": {
+    "job": "unit-tests",
+    "status": "passed",
+    "failure_log": ""
+  },
+  "changed_files": [
+    "inventory.py"
+  ]
+}
