@@ -31,6 +31,10 @@ FIX_ROLES = {
 }
 
 DAILY_ROLES = {
+    "investigate": {
+        "neon": ("high", "Explore the idea, feasible options, benefits and a practical first experiment."),
+        "carbon": ("high", "Independently challenge the assumptions, compare alternatives and identify a decision-changing check."),
+    },
     "ci": {
         "neon": (
             "medium",
@@ -388,7 +392,9 @@ def validate_evidence(action, data):
         raise ValueError(f"Unsupported evidence action: {action}")
     if not isinstance(data, dict):
         raise ValueError("Evidence packet must be a JSON object")
-    if action == "ci":
+    if action == "investigate":
+        _require_nonempty_str(data, "idea")
+    elif action == "ci":
         _require_nonempty_str(data, "branch_sha")
         _require_nonempty_str(data, "base_sha")
         branch_run = data.get("branch_run")
@@ -489,6 +495,10 @@ def prepare_evidence(action, evidence_path, state_dir=None):
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid evidence JSON: {exc}") from exc
+    return prepare_packet(action, data, state_dir, str(path.resolve()))
+
+
+def prepare_packet(action, data, state_dir=None, source=None):
     validate_evidence(action, data)
     canonical = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
     digest = hashlib.sha256(canonical).hexdigest()
@@ -496,7 +506,7 @@ def prepare_evidence(action, evidence_path, state_dir=None):
     save_bytes(job / "evidence.json", canonical)
     save(job / "input.json", {
         "action": action,
-        "evidence_source": str(path.resolve()),
+        "evidence_source": source,
         "sha256": digest,
         "input_sha256": digest,
     })

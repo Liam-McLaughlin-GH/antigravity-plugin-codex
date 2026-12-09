@@ -394,6 +394,11 @@ def verify(repo, *, old_rev=None, current_rev=None, codex_bin="codex"):
         if not any(s.get("name") == short_name and Path(s["path"]) == short_dir / "SKILL.md"
                    for s in short_skills):
             fail("Short skill name missing after installation")
+        names = {Path(rel).parts[0] for rel in current_skills if rel.endswith("/SKILL.md")}
+        for name in names:
+            expected = short_dir.parent / name / "SKILL.md"
+            if not any(row.get("name") == name and Path(row["path"]) == expected for row in short_skills):
+                fail(f"Missing standalone skill: {name}")
         for rel, data in current_skills.items():
             if (short_dir.parent / rel).read_bytes() != data:
                 fail(f"Short skill differs from source: {rel}")
@@ -425,7 +430,7 @@ def verify(repo, *, old_rev=None, current_rev=None, codex_bin="codex"):
             fail(f"Marketplace still listed after removal: {post_mkts}")
 
         post_skills = discover_skills_fresh_process(resolved_codex, env=env, cwd=fresh_cwd)
-        if any(s.get("name") in (SKILL_NAME, short_name) for s in post_skills):
+        if any(s.get("name") in names or s.get("name") in {"agy:" + name for name in names} for s in post_skills):
             fail(f"Skill {SKILL_NAME} still discovered after removal")
 
         return {
