@@ -1,0 +1,15 @@
+{
+  "ticket": "FEAT-210: Clamp remaining inventory at zero and send a single low-stock webhook on threshold crossing.",
+  "diff_summary": "inventory.py clamps remaining stock at 0; notifications.py records low_stock_sent_at before enqueuing the low_stock.v1 webhook.",
+  "build": "2026.04.10+sha.9f8e7d6",
+  "actors": [
+    "shopper",
+    "warehouse_admin"
+  ],
+  "checks": {
+    "browser": "Checkout UI displays the 'Out of stock' banner and disables submit when remaining == 0.",
+    "request": "POST /api/orders returns 409 Conflict with error_code=INSUFFICIENT_STOCK when quantity exceeds available stock.",
+    "persistence": "inventory.remaining_count remains 0 and notifications.low_stock_sent_at is populated once in the database.",
+    "provider": "Webhook delivery log records exactly one low_stock.v1 POST to the mock receiver returning 200 OK."
+  }
+}

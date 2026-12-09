@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Portable packaging CLI smoke check for Antigravity for Codex in an isolated CODEX_HOME."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+MARKETPLACE_NAME = "agy-codex"
+PLUGIN_NAME = "agy"
+PLUGIN_ID = f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"
+SKILL_NAME = "agy:agy-pr-review"
+MARKETPLACE_MANIFEST_REL = Path(".agents/plugins/marketplace.json")
+PLUGIN_MANIFEST_REL = Path("plugins/agy/.codex-plugin/plugin.json")
+SKILLS_REL = Path("plugins/agy/skills")
+SKILL_MD_REL = Path("agy-pr-review/SKILL.md")
+RUNNER_REL = Path("agy-pr-review/scripts/review.py")
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def run_cmd(args, *, env=None, cwd=None, timeout=60, text=True):
+    proc = subprocess.run(
+        args,
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=text,
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        out = proc.stdout if text else proc.stdout.decode(errors="replace")
+        err = proc.stderr if text else proc.stderr.decode(errors="replace")
+        fail(f"Command failed ({proc.returncode}): {' '.join(args)}\nstdout: {out}\nstderr: {err}")
+    return proc
+
+
+def run_codex_json(codex_bin, args, *, env, cwd, timeout=60):
+    proc = run_cmd([codex_bin, *args], env=env, cwd=cwd, timeout=timeout, text=True)
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        fail(f"Expected JSON from `codex {' '.join(args)}`, got:\n{proc.stdout}\nstderr:\n{proc.stderr}\n({exc})")
+
+
+def git_show_bytes(repo, rev, rel_path):
+    proc = subprocess.run(
+        ["git", "show", f"{rev}:{rel_path}"],
+        cwd=repo,
+        capture_output=True,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def extract_git_revision(repo, rev, dest):
+    raw = run_cmd(
+        ["git", "archive", "--format=tar", rev, "--", ".agents", "plugins"],
+        cwd=repo,
+        text=False,
+    ).stdout
+    dest.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest.resolve()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for member in archive.getmembers():
+            target = (dest / member.name).resolve()
+            if target != dest_resolved and dest_resolved not in target.parents:
+                fail(f"Unsafe tar member path: {member.name}")
+        if sys.version_info >= (3, 12):
+            archive.extractall(dest, filter="data")
+        else:
+            archive.extractall(dest)
+    for required in (MARKETPLACE_MANIFEST_REL, PLUGIN_MANIFEST_REL):
+        if not (dest / required).is_file():
+            fail(f"Revision {rev} is missing {required}")
+
+
+def copy_packaging_tree(src, dest):
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+    for sub in (".agents", "plugins"):
+        target = dest / sub
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(src / sub, target, ignore=ignore)
+
+
+def stage_synthetic_old(current_dir, dest):
+    copy_packaging_tree(current_dir, dest)
+    manifest_path = dest / PLUGIN_MANIFEST_REL
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["version"] = "0.0.0-prev"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    skill_md = dest / SKILLS_REL / SKILL_MD_REL
+    skill_md.write_text(
+        "---\n"
+        "name: agy-pr-review\n"
+        "description: Synthetic previous revision for upgrade verification.\n"
+        "---\n\n"
+        "Previous synthetic skill content.\n",
+        encoding="utf-8",
+    )
+
+
+def read_tree_bytes(root):
+    if not root.is_dir():
+        fail(f"Missing directory: {root}")
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            files[path.relative_to(root).as_posix()] = path.read_bytes()
+    return files
+
+
+def find_old_revision(repo, current_version, current_skill_md, current_rev=None):
+    start_ref = f"{current_rev}^" if current_rev else "HEAD"
+    proc = subprocess.run(
+        ["git", "rev-list", "--max-count=100", start_ref],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    best_version = None
+    best_skill = None
+    for sha in proc.stdout.splitlines():
+        if not git_show_bytes(repo, sha, MARKETPLACE_MANIFEST_REL.as_posix()):
+            continue
+        manifest_raw = git_show_bytes(repo, sha, PLUGIN_MANIFEST_REL.as_posix())
+        skill_raw = git_show_bytes(repo, sha, (SKILLS_REL / SKILL_MD_REL).as_posix())
+        if not manifest_raw or not skill_raw:
+            continue
+        try:
+            version = json.loads(manifest_raw.decode("utf-8")).get("version")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        diff_version = version != current_version
+        diff_skill = skill_raw != current_skill_md
+        if diff_version and diff_skill:
+            return sha
+        if diff_version and best_version is None:
+            best_version = sha
+        if diff_skill and best_skill is None:
+            best_skill = sha
+    return best_version or best_skill
+
+
+def assert_tree_bytes_equal(expected, actual, label):
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    if missing or extra:
+        fail(f"{label} file list mismatch: missing={missing}, extra={extra}")
+    for rel in sorted(expected):
+        if expected[rel] != actual[rel]:
+            exp_sha = hashlib.sha256(expected[rel]).hexdigest()[:12]
+            act_sha = hashlib.sha256(actual[rel]).hexdigest()[:12]
+            fail(f"{label} byte mismatch for {rel}: expected sha256={exp_sha}, got sha256={act_sha}")
+
+
+def discover_skills_fresh_process(codex_bin, *, env, cwd, timeout=30):
+    proc = subprocess.Popen(
+        [codex_bin, "app-server"],
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    )
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    buf = bytearray()
+
+    def send(obj):
+        proc.stdin.write((json.dumps(obj) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+    def recv_id(target_id):
+        deadline = time.monotonic() + timeout
+        while True:
+            nl = buf.find(b"\n")
+            if nl != -1:
+                line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                del buf[: nl + 1]
+                if not line:
+                    continue
+                msg = json.loads(line)
+                if msg.get("id") == target_id:
+                    if "error" in msg:
+                        fail(f"codex app-server error for id={target_id}: {msg['error']}")
+                    return msg["result"]
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                fail(f"Timed out waiting for codex app-server response id={target_id}")
+            if not selector.select(remaining):
+                continue
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                stderr = proc.stderr.read().decode("utf-8", errors="replace")
+                fail(f"codex app-server exited before responding to id={target_id}: {stderr}")
+            buf.extend(chunk)
+
+    try:
+        send({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"clientInfo": {"name": "verify-install", "version": "0.1"}},
+        })
+        recv_id(1)
+        send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        send({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "skills/list",
+            "params": {"cwds": [str(cwd)]},
+        })
+        result = recv_id(2)
+    finally:
+        selector.close()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    skills = []
+    for entry in result.get("data", []):
+        skills.extend(entry.get("skills", []))
+    return skills
+
+
+def verify(repo, *, old_rev=None, current_rev=None, codex_bin="codex"):
+    repo = Path(repo).resolve()
+    resolved_codex = shutil.which(codex_bin)
+    if not resolved_codex:
+        fail(f"Codex CLI not found on PATH: {codex_bin}")
+
+    resolved_codex = str(Path(resolved_codex).resolve())
+
+    with tempfile.TemporaryDirectory(prefix="agy-verify-install-") as tmp_str:
+        tmp = Path(tmp_str).resolve()
+        codex_home = tmp / "codex-home"
+        fresh_cwd = tmp / "workspace"
+        marketplace_dir = tmp / "marketplace"
+        current_dir = tmp / "current"
+        codex_home.mkdir()
+        fresh_cwd.mkdir()
+
+        env = dict(os.environ, CODEX_HOME=str(codex_home))
+
+        # Stage current revision (pinned ref or working tree).
+        if current_rev:
+            current_sha = run_cmd(["git", "rev-parse", "--verify", f"{current_rev}^{{commit}}"], cwd=repo).stdout.strip()
+            extract_git_revision(repo, current_sha, current_dir)
+            current_label = current_sha
+        else:
+            copy_packaging_tree(repo, current_dir)
+            current_label = "working-tree"
+
+        current_manifest_bytes = (current_dir / PLUGIN_MANIFEST_REL).read_bytes()
+        current_version = json.loads(current_manifest_bytes.decode("utf-8"))["version"]
+        current_skills = read_tree_bytes(current_dir / SKILLS_REL)
+        for required_rel in (SKILL_MD_REL.as_posix(), RUNNER_REL.as_posix()):
+            if required_rel not in current_skills:
+                fail(f"Current source skills missing required file: {required_rel}")
+
+        # Stage old revision first.
+        if old_rev:
+            old_sha = run_cmd(["git", "rev-parse", "--verify", f"{old_rev}^{{commit}}"], cwd=repo).stdout.strip()
+            extract_git_revision(repo, old_sha, marketplace_dir)
+            old_label = old_sha
+        else:
+            detected_old = find_old_revision(
+                repo,
+                current_version,
+                current_skills[SKILL_MD_REL.as_posix()],
+                current_rev=current_rev,
+            )
+            if detected_old:
+                extract_git_revision(repo, detected_old, marketplace_dir)
+                old_label = detected_old
+            else:
+                stage_synthetic_old(current_dir, marketplace_dir)
+                old_label = "synthetic-prev"
+
+        old_version = json.loads((marketplace_dir / PLUGIN_MANIFEST_REL).read_text(encoding="utf-8"))["version"]
+        old_skills = read_tree_bytes(marketplace_dir / SKILLS_REL)
+
+        # 1. Install old revision into isolated CODEX_HOME.
+        mkt_add = run_codex_json(
+            resolved_codex,
+            ["plugin", "marketplace", "add", str(marketplace_dir), "--json"],
+            env=env,
+            cwd=fresh_cwd,
+        )
+        if mkt_add.get("marketplaceName") != MARKETPLACE_NAME:
+            fail(f"Unexpected marketplace name: {mkt_add}")
+
+        old_install = run_codex_json(
+            resolved_codex,
+            ["plugin", "add", PLUGIN_ID, "--json"],
+            env=env,
+            cwd=fresh_cwd,
+        )
+        if old_install.get("version") != old_version:
+            fail(f"Expected old install version {old_version}, got {old_install}")
+        old_installed_path = Path(old_install["installedPath"]).resolve()
+        if codex_home not in old_installed_path.parents or not old_installed_path.is_dir():
+            fail(f"Old installed path is missing or outside isolated CODEX_HOME: {old_installed_path}")
+        assert_tree_bytes_equal(old_skills, read_tree_bytes(old_installed_path / "skills"), "Old installed skills")
+
+        old_list = run_codex_json(resolved_codex, ["plugin", "list", "--json"], env=env, cwd=fresh_cwd)
+        old_entries = [p for p in old_list.get("installed", []) if p.get("pluginId") == PLUGIN_ID]
+        if len(old_entries) != 1 or old_entries[0].get("version") != old_version:
+            fail(f"Old install not listed cleanly: {old_list}")
+
+        # 2. Upgrade local marketplace in place to current revision and re-add plugin.
+        copy_packaging_tree(current_dir, marketplace_dir)
+        new_install = run_codex_json(
+            resolved_codex,
+            ["plugin", "add", PLUGIN_ID, "--json"],
+            env=env,
+            cwd=fresh_cwd,
+        )
+        if new_install.get("version") != current_version:
+            fail(f"Expected upgraded version {current_version}, got {new_install}")
+        new_installed_path = Path(new_install["installedPath"]).resolve()
+        if codex_home not in new_installed_path.parents or not new_installed_path.is_dir():
+            fail(f"Upgraded installed path is missing or outside isolated CODEX_HOME: {new_installed_path}")
+        if old_version != current_version and old_installed_path.exists():
+            fail(f"Old cached version directory remained after upgrade: {old_installed_path}")
+
+        # 3. Byte-compare installed skill contents and plugin manifest.
+        installed_manifest = new_installed_path / ".codex-plugin/plugin.json"
+        if not installed_manifest.is_file() or installed_manifest.read_bytes() != current_manifest_bytes:
+            fail(f"Installed plugin.json does not match source bytes: {installed_manifest}")
+        installed_skills = read_tree_bytes(new_installed_path / "skills")
+        assert_tree_bytes_equal(current_skills, installed_skills, "Installed skills")
+
+        # 4. Verify plugin and skill discovery in fresh Codex processes.
+        new_list = run_codex_json(resolved_codex, ["plugin", "list", "--json"], env=env, cwd=fresh_cwd)
+        installed_entries = [p for p in new_list.get("installed", []) if p.get("pluginId") == PLUGIN_ID]
+        if (
+            len(installed_entries) != 1
+            or installed_entries[0].get("version") != current_version
+            or not installed_entries[0].get("enabled")
+        ):
+            fail(f"Upgraded plugin not discovered in fresh plugin list: {new_list}")
+
+        discovered_skills = discover_skills_fresh_process(resolved_codex, env=env, cwd=fresh_cwd)
+        matching_skills = [s for s in discovered_skills if s.get("name") == SKILL_NAME]
+        if len(matching_skills) != 1:
+            fail(f"Expected exactly one discovered {SKILL_NAME}, found: {matching_skills}")
+        skill = matching_skills[0]
+        expected_skill_md = (new_installed_path / "skills" / SKILL_MD_REL).resolve()
+        if (
+            not skill.get("enabled")
+            or skill.get("pluginId") != PLUGIN_ID
+            or Path(skill["path"]).resolve() != expected_skill_md
+        ):
+            fail(f"Unexpected discovered skill metadata: {skill}")
+        if Path(skill["path"]).read_bytes() != current_skills[SKILL_MD_REL.as_posix()]:
+            fail(f"Discovered SKILL.md bytes differ from source: {skill['path']}")
+
+        installer = current_dir / "scripts/link-skill"
+        installer.parent.mkdir(exist_ok=True)
+        installer.write_bytes(
+            git_show_bytes(repo, current_sha, "scripts/link-skill")
+            if current_rev else (repo / "scripts/link-skill").read_bytes()
+        )
+        run_cmd(["sh", str(installer)], env=env, cwd=fresh_cwd)
+        short_name = "agy-pr-review"
+        short_dir = codex_home / "skills" / short_name
+        short_skills = discover_skills_fresh_process(resolved_codex, env=env, cwd=fresh_cwd)
+        if not any(s.get("name") == short_name and Path(s["path"]) == short_dir / "SKILL.md"
+                   for s in short_skills):
+            fail("Short skill name missing after installation")
+        for rel, data in current_skills.items():
+            if (short_dir.parent / rel).read_bytes() != data:
+                fail(f"Short skill differs from source: {rel}")
+        run_cmd(["sh", str(installer), "--remove"], env=env, cwd=fresh_cwd)
+
+        # 5. Remove plugin and marketplace and verify cleanup in fresh processes.
+        run_codex_json(resolved_codex, ["plugin", "remove", PLUGIN_ID, "--json"], env=env, cwd=fresh_cwd)
+        run_codex_json(
+            resolved_codex,
+            ["plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"],
+            env=env,
+            cwd=fresh_cwd,
+        )
+        plugin_cache_dir = codex_home / "plugins/cache" / MARKETPLACE_NAME / PLUGIN_NAME
+        if new_installed_path.exists() or plugin_cache_dir.exists():
+            fail(f"Plugin cache still exists after removal: {plugin_cache_dir}")
+
+        post_plugins = run_codex_json(resolved_codex, ["plugin", "list", "--json"], env=env, cwd=fresh_cwd)
+        if any(p.get("pluginId") == PLUGIN_ID for p in post_plugins.get("installed", [])):
+            fail(f"Plugin still listed after removal: {post_plugins}")
+
+        post_mkts = run_codex_json(
+            resolved_codex,
+            ["plugin", "marketplace", "list", "--json"],
+            env=env,
+            cwd=fresh_cwd,
+        )
+        if any(m.get("name") == MARKETPLACE_NAME for m in post_mkts.get("marketplaces", [])):
+            fail(f"Marketplace still listed after removal: {post_mkts}")
+
+        post_skills = discover_skills_fresh_process(resolved_codex, env=env, cwd=fresh_cwd)
+        if any(s.get("name") in (SKILL_NAME, short_name) for s in post_skills):
+            fail(f"Skill {SKILL_NAME} still discovered after removal")
+
+        return {
+            "ok": True,
+            "old_rev": old_label,
+            "old_version": old_version,
+            "current_rev": current_label,
+            "current_version": current_version,
+            "verified_skill_files": sorted(current_skills),
+            "discovered_skill": short_name,
+            "removed": True,
+        }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Verify agy Codex plugin install, upgrade, byte-exact skill contents, discovery and removal in an isolated CODEX_HOME."
+    )
+    parser.add_argument(
+        "--repo",
+        default=str(Path(__file__).resolve().parents[1]),
+        help="Path to the repository checkout (default: repo containing this script).",
+    )
+    parser.add_argument(
+        "--old-rev",
+        help="Git revision to install first before upgrading (default: auto-detected earlier revision or synthetic fallback).",
+    )
+    parser.add_argument(
+        "--current-rev",
+        help="Git revision to upgrade to and verify (default: current working tree).",
+    )
+    parser.add_argument(
+        "--codex",
+        default="codex",
+        help="Codex CLI binary name or path (default: codex).",
+    )
+    args = parser.parse_args(argv)
+    try:
+        summary = verify(args.repo, old_rev=args.old_rev, current_rev=args.current_rev, codex_bin=args.codex)
+    except Exception as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

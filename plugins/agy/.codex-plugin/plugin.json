@@ -1,6 +1,6 @@
 {
   "name": "agy",
-  "version": "0.1.0",
-  "description": "Review committed PR changes with Gemini Neon and Carbon.",
+  "version": "0.2.0",
+  "description": "Review committed PR changes and delegate scoped PR fixes with Gemini Neon and Carbon.",
   "skills": "./skills/"
 }
