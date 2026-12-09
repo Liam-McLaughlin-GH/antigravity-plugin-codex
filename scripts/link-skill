@@ -3,26 +3,30 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 skills=${CODEX_HOME:-"$HOME/.codex"}/skills
-name=agy-pr-review
-source="$root/plugins/agy/skills/$name"
-target="$skills/$name"
 mkdir -p "$skills"
-if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/.agy-installed" ]; }; then
-    echo "Skill path already exists: $target" >&2
-    exit 1
-fi
-if [ "${1:-}" = --remove ]; then
-    if [ -f "$target/.agy-installed" ]; then rm -r "$target"; fi
-    exit 0
-fi
-[ "$#" = 0 ] || exit 2
+case "${1:-}" in ""|--remove) ;; *) exit 2 ;; esac
+for source in "$root"/plugins/agy/skills/agy-*; do
+    target="$skills/${source##*/}"
+    if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/.agy-installed" ]; }; then
+        echo "Skill path already exists: $target" >&2
+        exit 1
+    fi
+done
 stage=$(mktemp -d "$skills/.agy-install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-cp -R "$source" "$stage/new"
-find "$stage/new" -type d -name __pycache__ -prune -exec rm -rf {} +
-touch "$stage/new/.agy-installed"
-if [ -d "$target" ]; then mv "$target" "$stage/old"; fi
-if ! mv "$stage/new" "$target"; then
-    if [ -d "$stage/old" ]; then mv "$stage/old" "$target"; fi
-    exit 1
-fi
+for source in "$root"/plugins/agy/skills/agy-*; do
+    target="$skills/${source##*/}"
+    if [ "${1:-}" = --remove ]; then
+        if [ -f "$target/.agy-installed" ]; then rm -r "$target"; fi
+        continue
+    fi
+    cp -R "$source" "$stage/new"
+    find "$stage/new" -type d -name __pycache__ -prune -exec rm -rf {} +
+    touch "$stage/new/.agy-installed"
+    if [ -d "$target" ]; then mv "$target" "$stage/old"; fi
+    if ! mv "$stage/new" "$target"; then
+        if [ -d "$stage/old" ]; then mv "$stage/old" "$target"; fi
+        exit 1
+    fi
+    rm -rf "$stage/old"
+done
